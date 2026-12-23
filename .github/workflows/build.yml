@@ -1,0 +1,105 @@
+
+name: SN APK Installer Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "SN_APK_Installer_GitHub_Project.zip"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Project ZIP
+        run: |
+          ZIP="SN_APK_Installer_GitHub_Project.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: Project ZIP not found in repository root!"
+            echo "Root directory files:"
+            ls -la
+            exit 1
+          fi
+
+          echo "Project ZIP found successfully!"
+
+      - name: Extract Project ZIP
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip
+
+          mkdir -p extracted
+
+          unzip -o \
+            "SN_APK_Installer_GitHub_Project.zip" \
+            -d extracted
+
+          echo "ZIP extraction completed!"
+          find extracted -maxdepth 4 -type f | head -100
+
+      - name: Set Up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set Up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Detect Gradle Project
+        id: project
+        shell: bash
+        run: |
+          SETTINGS=$(find extracted -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            | head -n 1)
+
+          if [ -n "$SETTINGS" ]; then
+            PROJECT_DIR=$(dirname "$SETTINGS")
+          else
+            BUILD_FILE=$(find extracted -type f \
+              \( -name build.gradle -o -name build.gradle.kts \) \
+              | head -n 1)
+
+            if [ -z "$BUILD_FILE" ]; then
+              echo "ERROR: No Gradle build file found!"
+              exit 1
+            fi
+
+            PROJECT_DIR=$(dirname "$BUILD_FILE")
+          fi
+
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+          echo "Detected project directory:"
+          echo "$PROJECT_DIR"
+
+      - name: Build APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          if [ -f "gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            sudo apt-get install -y gradle
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
+
+      - name: Upload APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SN-APK-Installer-Build
+          path: extracted/**/*.apk
+          if-no-files-found: warn
