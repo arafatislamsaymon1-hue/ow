@@ -1,0 +1,176 @@
+
+name: SN APK Installer Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "SN_APK_Installer_GitHub_Project.zip"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Verify ZIP
+        shell: bash
+        run: |
+          ZIP="SN_APK_Installer_GitHub_Project.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: Project ZIP not found!"
+            ls -la
+            exit 1
+          fi
+
+          echo "ZIP found successfully!"
+
+      - name: Extract Project
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip
+
+          mkdir -p extracted
+
+          unzip -o \
+            "SN_APK_Installer_GitHub_Project.zip" \
+            -d extracted
+
+          echo "Extraction completed!"
+          find extracted -maxdepth 4 -type f | head -100
+
+      - name: Set Up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configure Android SDK
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+
+          if [ ! -d "$SDK" ]; then
+            echo "ERROR: Android SDK not found at $SDK"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+
+          SDKMANAGER=$(find "$SDK/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null \
+            | sort -V | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found!"
+            exit 1
+          fi
+
+          echo "SDK Manager: $SDKMANAGER"
+
+          echo "Accepting Android SDK licenses..."
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses || true
+
+          echo "Android SDK configured!"
+
+      - name: Detect Gradle Project
+        id: project
+        shell: bash
+        run: |
+          PROJECT_DIR=""
+
+          WRAPPER=$(find extracted -type f \
+            -name gradlew | head -n 1)
+
+          if [ -n "$WRAPPER" ]; then
+            PROJECT_DIR=$(dirname "$WRAPPER")
+          else
+            SETTINGS=$(find extracted -type f \
+              \( -name settings.gradle -o -name settings.gradle.kts \) \
+              | head -n 1)
+
+            if [ -n "$SETTINGS" ]; then
+              PROJECT_DIR=$(dirname "$SETTINGS")
+            else
+              BUILD=$(find extracted -type f \
+                \( -name build.gradle -o -name build.gradle.kts \) \
+                | head -n 1)
+
+              if [ -n "$BUILD" ]; then
+                PROJECT_DIR=$(dirname "$BUILD")
+              fi
+            fi
+          fi
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Gradle project not found!"
+            exit 1
+          fi
+
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Project directory: $PROJECT_DIR"
+
+      - name: Install Required Android Platform
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager | sort -V | tail -n 1)
+
+          COMPILE_SDK=$(grep -RhoE \
+            'compileSdk(Version)?[[:space:]]*(=[[:space:]]*)?[0-9]+' \
+            --include="*.gradle" \
+            --include="*.gradle.kts" . 2>/dev/null \
+            | grep -oE '[0-9]+' | head -n 1)
+
+          if [ -z "$COMPILE_SDK" ]; then
+            COMPILE_SDK=35
+          fi
+
+          echo "Installing Android API $COMPILE_SDK"
+
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "platforms;android-$COMPILE_SDK"
+
+      - name: Build APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug \
+              --no-daemon \
+              --stacktrace
+          else
+            gradle assembleDebug \
+              --no-daemon \
+              --stacktrace
+          fi
+
+      - name: Upload APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SN-APK-Installer-APK
+          path: extracted/**/*.apk
+          if-no-files-found: warn
+
+      - name: Upload Build Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SN-APK-Installer-Build-Logs
+          path: |
+            extracted/**/*.log
+          if-no-files-found: ignore
