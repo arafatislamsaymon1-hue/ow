@@ -1,0 +1,147 @@
+
+name: Universal Android ZIP Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_file:
+        description: "ZIP file path (leave empty to build all ZIPs)"
+        required: false
+        default: ""
+
+  push:
+    paths:
+      - "projects/*.zip"
+
+permissions:
+  contents: read
+
+jobs:
+  universal-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Build Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip zip findutils
+
+      - name: Extract ZIP Projects
+        shell: bash
+        run: |
+          mkdir -p extracted
+          mkdir -p build_outputs
+
+          if [ -n "${{ github.event.inputs.zip_file }}" ]; then
+            ZIP_FILES="${{ github.event.inputs.zip_file }}"
+          else
+            ZIP_FILES=$(find projects -type f -iname "*.zip" 2>/dev/null || true)
+          fi
+
+          if [ -z "$ZIP_FILES" ]; then
+            echo "No ZIP files found!"
+            exit 1
+          fi
+
+          while IFS= read -r ZIP; do
+            [ -f "$ZIP" ] || continue
+
+            NAME=$(basename "$ZIP" .zip)
+            DEST="extracted/$NAME"
+
+            mkdir -p "$DEST"
+
+            echo "Extracting: $ZIP"
+
+            unzip -o "$ZIP" -d "$DEST"
+
+          done <<< "$ZIP_FILES"
+
+      - name: Detect Android Projects
+        shell: bash
+        run: |
+          echo "Scanning extracted projects..."
+
+          find extracted -type f \
+            \( -name "settings.gradle" \
+            -o -name "settings.gradle.kts" \
+            -o -name "build.gradle" \
+            -o -name "build.gradle.kts" \)
+
+      - name: Build Android Projects
+        shell: bash
+        run: |
+          set +e
+
+          mkdir -p build_outputs
+
+          while IFS= read -r FILE; do
+
+            DIR=$(dirname "$FILE")
+
+            if [ "$FILE" = "build.gradle" ] ||
+               [ "$FILE" = "build.gradle.kts" ]; then
+              if [ -f "$DIR/settings.gradle" ] ||
+                 [ -f "$DIR/settings.gradle.kts" ]; then
+                continue
+              fi
+            fi
+
+            echo "================================"
+            echo "Building project: $DIR"
+            echo "================================"
+
+            if [ -f "$DIR/gradlew" ]; then
+              chmod +x "$DIR/gradlew"
+              (
+                cd "$DIR"
+                ./gradlew --no-daemon assembleDebug
+              )
+              RESULT=$?
+
+            elif [ -f "$DIR/build.gradle" ] ||
+                 [ -f "$DIR/build.gradle.kts" ]; then
+              (
+                cd "$DIR"
+                gradle --no-daemon assembleDebug
+              )
+              RESULT=$?
+
+            else
+              continue
+            fi
+
+            if [ $RESULT -eq 0 ]; then
+              find "$DIR" -type f \
+                -path "*/build/outputs/apk/*/*.apk" \
+                -exec cp {} "build_outputs/" \;
+              echo "BUILD SUCCESS: $DIR"
+            else
+              echo "BUILD FAILED: $DIR"
+            fi
+
+          done < <(find extracted -type f \
+            \( -name "settings.gradle" \
+            -o -name "settings.gradle.kts" \
+            -o -name "build.gradle" \
+            -o -name "build.gradle.kts" \))
+
+      - name: Upload All APK Files
+        uses: actions/upload-artifact@v4
+        with:
+          name: Universal-Android-APK-Builds
+          path: build_outputs/*.apk
+          if-no-files-found: warn
+          retention-days: 30
